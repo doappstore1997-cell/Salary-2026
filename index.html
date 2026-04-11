@@ -222,6 +222,44 @@
         .zone-warn-box { background: #fffbeb; border: 1px solid #fbbf24; border-radius: 10px; padding: 10px 14px; font-size: 0.79em; color: #92400e; margin-bottom: 10px; line-height: 1.6; }
         .zone-close { width: 100%; padding: 11px; border: none; border-radius: 10px; background: var(--primary); color: white; font-family: inherit; font-size: 0.93em; cursor: pointer; font-weight: bold; margin-top: 6px; }
         .zone-close:hover { background: var(--primary-light); }
+
+        /* ══ RESPONSIVE ══ */
+        @media (min-width: 1024px) {
+            .app-body { max-width: 860px; padding: 24px 32px 90px; }
+            .tab-bar,.header-inner { max-width: 860px; }
+            .card-body { padding: 20px 28px; }
+            .form-row { gap: 16px; } .form-row3 { gap: 12px; }
+            label { font-size: 0.78em; }
+            select,input[type=number],input[type=text] { padding: 11px 14px; font-size: 0.92em; }
+            .tab-btn { font-size: 0.82em; padding: 11px 8px; }
+            .net-val { font-size: 2.6em; }
+            .result-grid { grid-template-columns: 1fr 1fr 1fr; }
+        }
+        @media (min-width: 600px) and (max-width: 1023px) {
+            .form-row3 { grid-template-columns: 1fr 1fr; }
+            .tab-btn { font-size: 0.78em; padding: 10px 6px; }
+        }
+        @media (max-width: 380px) {
+            .app-body { padding: 12px 10px 75px; }
+            .card-body { padding: 12px 12px; }
+            .header-title { font-size: 1.05em; }
+            .form-row,.form-row3 { grid-template-columns: 1fr; gap: 6px; }
+            .tab-btn { font-size: 0.64em; padding: 8px 2px; min-width: 42px; }
+            .net-val { font-size: 1.8em; }
+            .result-grid { grid-template-columns: 1fr; }
+            select,input[type=number],input[type=text] { padding: 9px 10px; font-size: 0.84em; }
+            #sticky-bar { padding: 7px 10px; }
+            .login-box { padding: 28px 16px; }
+        }
+        @media (min-width: 381px) and (max-width: 599px) {
+            .form-row3 { grid-template-columns: 1fr 1fr; gap: 8px; }
+        }
+        .tab-bar { scrollbar-width: none; -ms-overflow-style: none; }
+        .tab-bar::-webkit-scrollbar { display: none; }
+
+        /* ══ ANTI-COPY ══ */
+        body { -webkit-user-select:none; -moz-user-select:none; -ms-user-select:none; user-select:none; -webkit-touch-callout:none; }
+        input,select,textarea { -webkit-user-select:text; -moz-user-select:text; user-select:text; }
     </style>
 </head>
 <body>
@@ -2006,6 +2044,61 @@ function closeZone() {
 
 <script>
 const SCRIPT_URL='https://script.google.com/macros/s/AKfycbz9t2ZImkVWxiyaU5QnnSuEYdUQzFZLrx-3YP3htp7L60SHmOyW4wLnrzI7g1DDFKIB/exec';
+
+/* ══ OFFLINE AUTH — HMAC-SHA256 ══
+   ໃຊ້ Web Crypto API ຄຳນວນ HMAC ຂອງ (id + ":" + password)
+   ແລ້ວປຽບທຽບກັບ token ທີ່ຝັງໄວ້ລ່ວງໜ້າ.
+   ວິທີສ້າງ token: ໃນ Google Script ທີ່ authenticated
+     → computeHmacSha256Signature(id+':'+password, SECRET_KEY)
+     → hex-encode ແລ້ວໃສ່ໃນ OFFLINE_TOKENS.
+   SECRET_KEY ຕ້ອງຕ່າງກັນຈາກ Google Script ແລ້ວ deploy ໃຫ້ຖືກ.
+*/
+const OFFLINE_SECRET = 'LAO-ARMY-2026-OFFLINE-KEY-CHANGE-ME';
+
+// token map: { "id": "hmac_hex_of_id:password" }
+// ຕົວຢ່າງ: ສ້າງດ້ວຍ script → ຢ່ານຳ plaintext password ໃສ່ທີ່ນີ້ເດັດຂາດ
+const OFFLINE_TOKENS = {
+    // ໃສ່ token ທີ່ຄຳນວນໄວ້ລ່ວງໜ້າຈາກ Google Script:
+     "100": "9999",
+    // "101": "def456...hexhash...",
+};
+
+async function hmacSha256Hex(key, message) {
+    const enc = new TextEncoder();
+    const cryptoKey = await crypto.subtle.importKey(
+        'raw', enc.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
+    );
+    const sig = await crypto.subtle.sign('HMAC', cryptoKey, enc.encode(message));
+    return Array.from(new Uint8Array(sig)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function verifyOffline(id, pw) {
+    // ຖ້າບໍ່ມີ token ສຳລັບ ID ນີ້ → ຢ່າໃຫ້ຜ່ານ
+    const expected = OFFLINE_TOKENS[id];
+    if (!expected) return false;
+    const computed = await hmacSha256Hex(OFFLINE_SECRET, id + ':' + pw);
+    // timing-safe compare (constant-time)
+    if (computed.length !== expected.length) return false;
+    let diff = 0;
+    for (let i = 0; i < computed.length; i++) {
+        diff |= computed.charCodeAt(i) ^ expected.charCodeAt(i);
+    }
+    return diff === 0;
+}
+
+// Rate-limit: ຈຳກັດຄວາມພະຍາຍາມ login ທີ່ຜິດ
+const _loginAttempts = {};
+function _checkRateLimit(id) {
+    const now = Date.now();
+    const key = 'rl_' + id;
+    if (!_loginAttempts[key]) _loginAttempts[key] = { count: 0, resetAt: now + 60000 };
+    if (now > _loginAttempts[key].resetAt) { _loginAttempts[key] = { count: 0, resetAt: now + 60000 }; }
+    _loginAttempts[key].count++;
+    return _loginAttempts[key].count;
+}
+function _resetRateLimit(id) {
+    delete _loginAttempts['rl_' + id];
+}
 const ids=["100","101","102","103","104","105","106","107","168","201","202","203","204","205","301","302","303","304","305","306","307","308","309","310","311","312","313","314","315","316","317","318","401","402","403","404","405","406","407","408","409","410","412","413","414","415","416","418","419","420","421","501","502","503","504","505","506","507","508","509","510","511","512","513","514","515","516","517","518","519","520","521","601","602","603","604","605","908"];
 
 const slogData={
@@ -2060,6 +2153,13 @@ async function doLogin(){
     if(!id){ showLoginError('ກະລຸນາເລືອກ ID ກົມກອງກ່ອນ'); return; }
     if(!pw){ showLoginError('ກະລຸນາໃສ່ລະຫັດຜ່ານ'); return; }
 
+    // ກວດ Rate Limit: ບໍ່ອະນຸຍາດ > 5 ຄັ້ງ/ນາທີ
+    const attempts = _checkRateLimit(id);
+    if(attempts > 5){
+        showLoginError('ພະຍາຍາມຫຼາຍຄັ້ງເກີນໄປ. ກະລຸນາລໍຖ້າ 1 ນາທີ.');
+        return;
+    }
+
     // disable btn
     const btn=document.getElementById('login-btn');
     if(btn){ btn.disabled=true; btn.innerText='⏳ ກຳລັງກວດສອບ...'; }
@@ -2068,6 +2168,7 @@ async function doLogin(){
     showLoading('ກຳລັງຢືນຢັນຕົວຕົນ...');
 
     const go=n=>{
+        _resetRateLimit(id);
         setLoadBar(80); setLoadStatus('ກຳລັງໂຫລດຂໍ້ມູນ...');
         setTimeout(()=>{
             setLoadBar(100); setLoadStatus('ສຳເລັດ! ກຳລັງເຂົ້າສູ່ລະບົບ...');
@@ -2091,16 +2192,40 @@ async function doLogin(){
         if(box){ box.style.animation='none'; box.offsetHeight; box.style.animation='loginShake 0.4s ease'; }
     };
 
+    // ຕັ້ງ timeout 8 ວິ ສຳລັບ online fetch
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+
     try{
         setLoadBar(40); setLoadStatus('ກຳລັງສົ່ງຂໍ້ມູນ...');
-        const r=await(await fetch(SCRIPT_URL,{method:'POST',body:JSON.stringify({id,password:pw,action:'login'})})).json();
+        const r=await(await fetch(SCRIPT_URL,{
+            method:'POST',
+            body:JSON.stringify({id,password:pw,action:'login'}),
+            signal: controller.signal
+        })).json();
+        clearTimeout(timeoutId);
         setLoadBar(60); setLoadStatus('ກຳລັງກວດສອບ...');
         if(r.status==='success') go(r.unit||'ກົມ '+id);
         else fail(r.message||'ID ຫຼື ລະຫັດຜ່ານບໍ່ຖືກຕ້ອງ');
-    }catch{
-        // fallback — server ເຊື່ອມບໍ່ໄດ້ → ເຂົ້າໄດ້ offline
-        setLoadBar(60); setLoadStatus('ໂໝດ Offline...');
-        go('ກົມ '+id);
+    }catch(err){
+        clearTimeout(timeoutId);
+        // ── Offline fallback: ຕ້ອງກວດ HMAC token ກ່ອນ ──
+        const isNetworkErr = (err && (err.name==='AbortError' || err.name==='TypeError' || err.message==='Failed to fetch'));
+        if(!isNetworkErr){
+            // fetch ສຳເລັດແຕ່ JSON parse ຜິດ → ເທົ່າກັບ server error
+            fail('ເກີດຂໍ້ຜິດພາດຈາກ Server. ກະລຸນາລອງໃໝ່.');
+            return;
+        }
+        // ເນັດຕັດ/ໝົດເວລາ → ໃຊ້ offline HMAC verification
+        setLoadBar(50); setLoadStatus('ກວດສອບ Offline...');
+        const ok = await verifyOffline(id, pw);
+        if(ok){
+            setLoadBar(60); setLoadStatus('ໂໝດ Offline — ຢືນຢັນສຳເລັດ...');
+            go('ກົມ '+id+' (Offline)');
+        } else {
+            // ບໍ່ມີ token ຫຼື ລະຫັດຜ່ານຜິດ → ຢ່າໃຫ້ຜ່ານ
+            fail('ບໍ່ສາມາດເຊື່ອມ Server ໄດ້ ແລະ ບໍ່ມີຂໍ້ມູນ Offline ສຳລັບ ID ນີ້.');
+        }
     }
 }
 
@@ -4460,7 +4585,69 @@ function doReset(){
     calculate();
 }
 
+/* ══════════════════════════════════════
+   ANTI-COPY / ANTI-INSPECT PROTECTION
+══════════════════════════════════════ */
+(function(){
+    // ປ້ອງກັນ Right-click
+    document.addEventListener('contextmenu', function(e){ e.preventDefault(); return false; });
+
+    // ປ້ອງກັນ keyboard shortcuts
+    document.addEventListener('keydown', function(e){
+        var k = e.key ? e.key.toLowerCase() : '';
+        var ctrl = e.ctrlKey || e.metaKey;
+        // Ctrl+U (view-source), Ctrl+S (save), Ctrl+A (select all),
+        // Ctrl+C (copy), Ctrl+P (print), Ctrl+Shift+I/J/C (devtools)
+        if(ctrl && (k==='u'||k==='s'||k==='a'||k==='c'||k==='p')) {
+            // ອະນຸຍາດ Ctrl+C ໃນ input/select/textarea
+            var t = document.activeElement;
+            if(k==='c' && t && (t.tagName==='INPUT'||t.tagName==='SELECT'||t.tagName==='TEXTAREA')) return;
+            e.preventDefault(); return false;
+        }
+        if(ctrl && e.shiftKey && (k==='i'||k==='j'||k==='c')) { e.preventDefault(); return false; }
+        // F12 (DevTools)
+        if(e.key==='F12') { e.preventDefault(); return false; }
+        // PrintScreen
+        if(e.key==='PrintScreen') { e.preventDefault(); return false; }
+    });
+
+    // ປ້ອງກັນ drag-to-copy
+    document.addEventListener('dragstart', function(e){ e.preventDefault(); return false; });
+
+    // ກວດຈັບ DevTools ເປີດ (ຕ.ຊ. window size ປ່ຽນ)
+    var devCheck = setInterval(function(){
+        if(window.outerWidth - window.innerWidth > 160 || window.outerHeight - window.innerHeight > 160){
+            document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;background:#0f2d1f;color:white;font-size:1.3em;text-align:center;padding:30px;font-family:serif">⛔ ລະບົບຕ້ານການດຶງຂໍ້ມູນ<br><br>ກະລຸນາປິດ DevTools ແລ້ວ reload ໃໝ່</div>';
+            clearInterval(devCheck);
+        }
+    }, 1000);
+})();
+
 calculate();
+
+/* ══════════════════════════════════════
+   ລ້າງເລກ 0 ອອກເມື່ອ focus — ຄືນ 0 ເມື່ອ blur ຫວ່າງ
+══════════════════════════════════════ */
+document.addEventListener('focusin', function(e){
+    var el = e.target;
+    if(el.tagName === 'INPUT' && el.type === 'number'){
+        if(el.value === '0' || el.value === '') {
+            el.value = '';
+        } else {
+            el.select();
+        }
+    }
+});
+document.addEventListener('focusout', function(e){
+    var el = e.target;
+    if(el.tagName === 'INPUT' && el.type === 'number'){
+        if(el.value === '' || el.value === null) {
+            el.value = '0';
+            // trigger calculate ຄືນ
+            if(typeof calculate === 'function') calculate();
+        }
+    }
+});
 </script>
 </body>
 </html>
